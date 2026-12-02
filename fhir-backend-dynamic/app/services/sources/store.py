@@ -144,7 +144,7 @@ class InMemoryFhirStore:
                 rid = f"{rid}-{len(bucket)}"
             bucket.append(resource)
             type_index[rid] = resource
-            text_bucket.append(json.dumps(resource, default=str).lower())
+            text_bucket.append(json.dumps(resource, default=str, ensure_ascii=False).lower())
 
     @classmethod
     def from_bytes(cls, data: bytes, *, filename: str = "") -> "InMemoryFhirStore":

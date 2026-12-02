@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.services.sources.store import InMemoryFhirStore
+from app.services.sources.sqlite_store import SqliteFhirStore
 from app.services.sources import registry as source_registry
 
 
@@ -40,6 +41,31 @@ def test_search_text_filter():
 def test_search_no_match():
     store = InMemoryFhirStore(list(DATA))
     assert store.search("Observation", q="zzz")["total"] == 0
+
+
+@pytest.mark.parametrize("mode", ["memory", "fts", "like"])
+@pytest.mark.parametrize("name", ["Renée", "李华", "Мария", "أحمد"])
+def test_search_non_ascii_text(mode, name):
+    resource = {"resourceType": "Patient", "id": "p1", "name": [{"family": name}]}
+    other = {"resourceType": "Patient", "id": "p2", "name": [{"family": "Smith"}]}
+    if mode == "memory":
+        store = InMemoryFhirStore([resource, other])
+    else:
+        store = SqliteFhirStore()
+    try:
+        if mode != "memory":
+            store.ingest_lines([json.dumps(r).encode("utf-8") for r in [resource, other]])
+            if mode == "fts":
+                if not store._fts_ready:
+                    pytest.skip("SQLite FTS5 is unavailable")
+            else:
+                store._fts_ready = False
+        bundle = store.search("Patient", q=name)
+        assert bundle["total"] == 1
+        assert [entry["resource"] for entry in bundle["entry"]] == [resource]
+    finally:
+        if mode != "memory":
+            store.close()
 
 
 def test_search_filter_then_paginate():
@@ -119,3 +145,18 @@ def test_endpoint_rejects_bad_order(client):
     sid = _upload(client, DATA).json()["data"]["source_id"]
     r = client.get(f"/api/sources/{sid}/resources/Observation", params={"order": "sideways"})
     assert r.status_code == 422
+
+
+@pytest.mark.parametrize("endpoint", ["upload", "upload/stream"])
+def test_endpoint_search_non_ascii_text(client, endpoint):
+    resource = {"resourceType": "Patient", "id": "p1", "name": [{"family": "李华"}]}
+    payload = json.dumps(resource).encode("utf-8")
+    response = client.post(
+        f"/api/sources/{endpoint}",
+        files={"file": ("patients.ndjson", io.BytesIO(payload), "application/x-ndjson")},
+    )
+    assert response.status_code == 200
+    sid = response.json()["data"]["source_id"]
+    response = client.get(f"/api/sources/{sid}/resources/Patient", params={"q": "李华"})
+    assert response.status_code == 200
+    assert response.json()["data"]["entry"] == [{"resource": resource}]

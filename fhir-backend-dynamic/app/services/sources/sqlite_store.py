@@ -56,7 +56,8 @@ def _escape_like(needle: str) -> str:
     return needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-_FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
+# Unicode letters and numbers, with underscores treated as separators.
+_FTS_TOKEN_RE = re.compile(r"[^\W_]+")
 
 
 def build_fts_query(text: str) -> Optional[str]:
@@ -154,7 +155,7 @@ class SqliteFhirStore:
             if not isinstance(rid, str) or not rid:
                 rid = f"_idx-{seq}"
 
-            batch.append((rtype, rid, seq, json.dumps(resource, default=str)))
+            batch.append((rtype, rid, seq, json.dumps(resource, default=str, ensure_ascii=False)))
             if len(batch) >= BATCH_SIZE:
                 self._flush(batch)
                 inserted += len(batch)

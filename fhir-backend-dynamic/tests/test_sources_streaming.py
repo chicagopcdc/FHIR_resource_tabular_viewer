@@ -137,6 +137,8 @@ def test_build_fts_query():
     from app.services.sources.sqlite_store import build_fts_query
     assert build_fts_query("genta") == '"genta"*'
     assert build_fts_query("genta cin") == '"genta"* AND "cin"*'
+    assert build_fts_query("Renée 李华") == '"Renée"* AND "李华"*'
+    assert build_fts_query("foo_bar") == '"foo"* AND "bar"*'
     assert build_fts_query("  %%  ") is None
     assert build_fts_query("") is None
 
