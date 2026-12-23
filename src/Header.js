@@ -1,5 +1,7 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Search, RefreshCw, Filter } from "lucide-react";
+
+const SEARCH_DEBOUNCE_MS = 500;
 
 const Header = ({
   onSearchChange,
@@ -8,30 +10,57 @@ const Header = ({
   searchTerm = "",
 }) => {
   const [localSearchTerm, setLocalSearchTerm] = useState(searchTerm);
+  const debounceTimerRef = useRef(null);
+
+  const clearDebounceTimer = () => {
+    if (debounceTimerRef.current !== null) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  };
 
   // Sync local search term with prop changes (e.g., from session storage restoration)
   React.useEffect(() => {
     setLocalSearchTerm(searchTerm);
   }, [searchTerm]);
 
+  // Clear any pending debounce timer on unmount
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current !== null) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const handleSearchInputChange = (event) => {
     const term = event.target.value;
     setLocalSearchTerm(term);
-    // Don't trigger search on keystroke - only on button click or Enter
+
+    // Wait for the user to pause typing before triggering the search
+    clearDebounceTimer();
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      onSearchChange && onSearchChange(term);
+    }, SEARCH_DEBOUNCE_MS);
   };
 
   const handleSearchSubmit = () => {
-    // Trigger search when button is clicked or Enter is pressed
+    // Trigger search immediately when button is clicked or Enter is pressed,
+    // canceling any pending debounced search to avoid duplicate requests
+    clearDebounceTimer();
     onSearchChange && onSearchChange(localSearchTerm);
   };
 
-  const handleKeyPress = (event) => {
+  const handleKeyDown = (event) => {
     if (event.key === "Enter") {
       handleSearchSubmit();
     }
   };
 
   const handleClearSearch = () => {
+    clearDebounceTimer();
     setLocalSearchTerm("");
     // Trigger search with empty term to reset to normal patient list
     onSearchChange && onSearchChange("");
@@ -225,7 +254,7 @@ const Header = ({
               type="text"
               value={localSearchTerm}
               onChange={handleSearchInputChange}
-              onKeyPress={handleKeyPress}
+              onKeyDown={handleKeyDown}
               placeholder="Search patients by name or ID..."
               style={{
                 padding: "0.5rem 2.5rem 0.5rem 2.5rem",

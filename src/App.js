@@ -1,5 +1,5 @@
 // App.js - Complete fixed version with all issues resolved
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   BrowserRouter as Router,
   Routes,
@@ -51,6 +51,7 @@ const MainPage = () => {
   const [error, setError] = useState(null);
   const [viewMode, setViewMode] = useState("patients");
   const [isPageChanging, setIsPageChanging] = useState(false);
+  const [isNavigationReady, setIsNavigationReady] = useState(false);
   const [pagination, setPagination] = useState({
     page: 1,
     per_page: CONFIG.ui.defaultPageSize,
@@ -62,6 +63,7 @@ const MainPage = () => {
     fetched_all: false,
   });
   const [originalPatients, setOriginalPatients] = useState([]);
+  const latestPatientRequestRef = useRef(0);
   const navigate = useNavigate();
 
   // Validate restored filters to prevent problematic combinations
@@ -99,28 +101,37 @@ const MainPage = () => {
   // Restore navigation state on component mount
   useEffect(() => {
     const restored = restoreNavigationState();
-    if (restored) {
-      // If state was restored, force a reload to apply the restored state
-      setTimeout(() => {
-        // Check if restored state has active filters - if so, load all patients
-        const savedState = sessionStorage.getItem("patientListState");
-        const parsedState = JSON.parse(savedState);
-        const hasFilters =
-          parsedState?.filters && Object.keys(parsedState.filters).length > 0;
+    setIsNavigationReady(true);
 
-        if (hasFilters) {
-          console.log("🔍 Restoring with filters, using filtered loading");
-          // Don't call loadPatients directly - let the useEffect handle it with proper filter routing
-          // The activeFilters state is already set in restoreNavigationState
-          // Remove the saved state since filters are restored
-          setTimeout(() => sessionStorage.removeItem("patientListState"), 1000);
-        } else {
-          loadPatients(1).then(() => {
-            // Remove the saved state after successful restoration
+    if (restored) {
+      // Let the consolidated patient-loading effect perform the single
+      // restored load. Keep the existing session-state cleanup timing.
+      const cleanupTimer = setTimeout(() => {
+        const savedState = sessionStorage.getItem("patientListState");
+        if (!savedState) return;
+
+        try {
+          const parsedState = JSON.parse(savedState);
+          const hasFilters =
+            parsedState?.filters &&
+            Object.keys(parsedState.filters).length > 0;
+
+          if (hasFilters) {
+            console.log("🔍 Restoring with filters, using filtered loading");
+            setTimeout(
+              () => sessionStorage.removeItem("patientListState"),
+              1000
+            );
+          } else {
             sessionStorage.removeItem("patientListState");
-          });
+          }
+        } catch (error) {
+          console.error("Error restoring navigation state:", error);
+          sessionStorage.removeItem("patientListState");
         }
       }, 100);
+
+      return () => clearTimeout(cleanupTimer);
     }
   }, []);
 
@@ -175,71 +186,45 @@ const MainPage = () => {
     }
   };
 
-  // Consolidated patient loading with debouncing
+  // Consolidated patient loading - single trigger for search, filters and pagination
   useEffect(() => {
-    if (viewMode !== "patients") return;
+    if (!isNavigationReady || viewMode !== "patients") return;
 
-    // Skip initial load if we're restoring state and no actual changes
-    const hasStoredState = sessionStorage.getItem("patientListState");
+    // Check if there are actual filter values, not just empty structure
+    const hasActiveFilters =
+      (activeFilters.filters &&
+        Object.keys(activeFilters.filters).length > 0) ||
+      (activeFilters.general_filters &&
+        Object.keys(activeFilters.general_filters).length > 0);
+    const hasSearchTerm = searchTerm.trim().length > 0;
 
-    // Load patients with a small delay to prevent multiple simultaneous calls
-    const timeoutId = setTimeout(() => {
-      // Check if there are actual filter values, not just empty structure
-      const hasActiveFilters =
-        (activeFilters.filters &&
-          Object.keys(activeFilters.filters).length > 0) ||
-        (activeFilters.general_filters &&
-          Object.keys(activeFilters.general_filters).length > 0);
-      const hasSearchTerm = searchTerm.trim().length > 0;
-      const isInitialLoad = originalPatients.length === 0;
+    // For search terms, always do server-side search (don't use client-side filtering)
+    if (hasSearchTerm) {
+      loadPatients(pagination.page); // Server-side search with the search term
+      return;
+    }
 
-      // Always load on initial app load, even if filters are restored from session
-      if (isInitialLoad) {
-        // If filters are active (e.g., restored from session), use filtered loading
-        if (hasActiveFilters) {
-          console.log("🔍 Initial load with restored filters:", activeFilters);
-          loadPatientsWithFilters(activeFilters, pagination.page);
-        } else {
-          loadPatients(1); // Load from page 1 without filters
-        }
-        return;
+    // For filters only (no search), use server-side metadata filtering
+    if (hasActiveFilters) {
+      if (pagination.loaded_all_filtered) {
+        return; // Client-side pagination for already loaded filtered records
       }
+      console.log(
+        "🔍 Loading patients with filters from main effect:",
+        activeFilters
+      );
+      loadPatientsWithFilters(activeFilters, pagination.page);
+      return;
+    }
 
-      // For search terms, always do server-side search (don't use client-side filtering)
-      if (hasSearchTerm) {
-        loadPatients(1); // Server-side search with the search term
-        return;
-      }
-
-      // For filters only (no search), use server-side metadata filtering
-      if (hasActiveFilters) {
-        // Don't interfere if a page change is already in progress
-        console.log(
-          `🔍 Main effect triggered - isPageChanging: ${isPageChanging}, page: ${pagination.page}`
-        );
-        if (isPageChanging) {
-          console.log("⏭️ Skipping main effect - page change in progress");
-          return;
-        }
-        console.log(
-          "🔍 Loading patients with filters from main effect:",
-          activeFilters
-        );
-        loadPatientsWithFilters(activeFilters, pagination.page);
-        return;
-      }
-
-      loadPatients(pagination.page); // Regular pagination for unfiltered results only
-    }, 100);
-
-    return () => clearTimeout(timeoutId);
+    loadPatients(pagination.page); // Regular pagination for unfiltered results only
   }, [
+    isNavigationReady,
     pagination.page,
     searchTerm,
     viewMode,
     pagination.per_page,
     activeFilters,
-    isPageChanging,
   ]);
 
   // Load related data for filtering on app initialization
@@ -271,13 +256,6 @@ const MainPage = () => {
     // Clear any existing filter cache on app initialization
     console.log("🧹 Clearing existing filter cache on app start");
     clearFilterCache();
-
-    // Smart cache loading - only initialize when needed
-
-    // Load initial patients normally
-    if (viewMode === "patients") {
-      loadPatients(1);
-    }
   }, []);
 
   // REMOVED: loadRelatedDataForFiltering - now using lazy loading
@@ -285,11 +263,7 @@ const MainPage = () => {
   // This avoids blocking the sidebar open with heavy resource loading
 
   const loadPatients = async (page = 1) => {
-    // Prevent concurrent loading calls
-    if (loading) {
-      console.log("⏸️ Patient loading already in progress, skipping...");
-      return;
-    }
+    const requestId = ++latestPatientRequestRef.current;
 
     try {
       setLoading(true);
@@ -324,6 +298,11 @@ const MainPage = () => {
       console.log("🔍 Page:", page);
 
       const response = await api.fetchResources("Patient", params);
+
+      if (requestId !== latestPatientRequestRef.current) {
+        console.log("⏭️ Ignoring stale patient search response");
+        return;
+      }
 
       console.log("API response:", response);
       console.log("Response success:", response.success);
@@ -370,6 +349,11 @@ const MainPage = () => {
         throw new Error(response.message || "Failed to load patients");
       }
     } catch (err) {
+      if (requestId !== latestPatientRequestRef.current) {
+        console.log("⏭️ Ignoring stale patient search error");
+        return;
+      }
+
       console.error("Error loading patients:", err);
       setError(err.message);
       setPatients([]);
@@ -380,8 +364,10 @@ const MainPage = () => {
         has_prev: false,
       }));
     } finally {
-      setLoading(false);
-      setIsPageChanging(false);
+      if (requestId === latestPatientRequestRef.current) {
+        setLoading(false);
+        setIsPageChanging(false);
+      }
     }
   };
 
@@ -454,39 +440,26 @@ const MainPage = () => {
 
   const handleSearchChange = (term) => {
     setSearchTerm(term);
-
-    // Only reset to page 1 if this is a new search, not state restoration
-    const hasStoredState = sessionStorage.getItem("patientListState");
-    if (!hasStoredState) {
-      setPagination((prev) => ({ ...prev, page: 1 }));
-    }
+    setPagination((prev) => ({
+      ...prev,
+      page: 1,
+      loaded_all_filtered: false,
+    }));
   };
 
   const handleFilterChange = (filterPayload) => {
     console.log("🎛️ Filter change received (normalized):", filterPayload);
     setActiveFilters(filterPayload);
-
-    // Reset to page 1 when filters change
-    setPagination((prev) => ({ ...prev, page: 1 }));
-
-    // Check if there are any active filters in the payload
-    const hasResourceFilters =
-      filterPayload.filters && Object.keys(filterPayload.filters).length > 0;
-    const hasGeneralFilters =
-      filterPayload.general_filters &&
-      Object.keys(filterPayload.general_filters).length > 0;
-    const hasActiveFilters = hasResourceFilters || hasGeneralFilters;
-
-    if (hasActiveFilters) {
-      console.log("🔍 Loading patients with server-side filtering...");
-      loadPatientsWithFilters(filterPayload, 1);
-    } else {
-      console.log("🔍 No filters active, loading normal dataset");
-      loadPatients(1); // Load page 1 without filters
-    }
+    setPagination((prev) => ({
+      ...prev,
+      page: 1,
+      loaded_all_filtered: false,
+    }));
   };
 
   const loadPatientsWithFilters = async (filters, page = 1) => {
+    const requestId = ++latestPatientRequestRef.current;
+
     try {
       setLoading(true);
       setError(null);
@@ -507,6 +480,11 @@ const MainPage = () => {
         params,
         appliedFilters
       );
+
+      if (requestId !== latestPatientRequestRef.current) {
+        console.log("⏭️ Ignoring stale filtered patient response");
+        return;
+      }
 
       if (response.success && response.data) {
         const transformedPatients = response.data.map(transformPatientForTable);
@@ -576,11 +554,18 @@ const MainPage = () => {
         throw new Error(response.message || "Failed to load filtered patients");
       }
     } catch (err) {
+      if (requestId !== latestPatientRequestRef.current) {
+        console.log("⏭️ Ignoring stale filtered patient error");
+        return;
+      }
+
       console.error("Error loading filtered patients:", err);
       setError(err.message);
     } finally {
-      setLoading(false);
-      setIsPageChanging(false);
+      if (requestId === latestPatientRequestRef.current) {
+        setLoading(false);
+        setIsPageChanging(false);
+      }
     }
   };
 
@@ -715,10 +700,10 @@ const MainPage = () => {
       page: 1,
       next_query: null,
       prev_query: null,
+      loaded_all_filtered: false,
     }));
 
-    // Reload patients from page 1 - filter data will be loaded on demand
-    loadPatients(1);
+    // Reload is handled by the consolidated patient-loading effect
     // REMOVED: loadRelatedDataForFiltering();
   };
 
@@ -741,21 +726,7 @@ const MainPage = () => {
         return;
       }
 
-      // Check if there are active filters in the formatted payload
-      const hasResourceFilters =
-        activeFilters.filters && Object.keys(activeFilters.filters).length > 0;
-      const hasGeneralFilters =
-        activeFilters.general_filters &&
-        Object.keys(activeFilters.general_filters).length > 0;
-      const hasActiveFilters = hasResourceFilters || hasGeneralFilters;
-
-      if (hasActiveFilters) {
-        console.log("📄 Loading page with filters:", activeFilters);
-        loadPatientsWithFilters(activeFilters, newPage);
-      } else {
-        console.log("📄 Loading page without filters");
-        loadPatients(newPage);
-      }
+      console.log(`📄 Loading page ${newPage} via patient-loading effect`);
     }
   };
 
@@ -776,22 +747,7 @@ const MainPage = () => {
       return;
     }
 
-    // Reload data with new page size and current filters
-    const hasResourceFilters =
-      activeFilters.filters && Object.keys(activeFilters.filters).length > 0;
-    const hasGeneralFilters =
-      activeFilters.general_filters &&
-      Object.keys(activeFilters.general_filters).length > 0;
-    const hasActiveFilters = hasResourceFilters || hasGeneralFilters;
-
-    if (hasActiveFilters) {
-      console.log("📏 Reloading with new page size and filters");
-      // Wait for pagination state to update, then load
-      setTimeout(() => loadPatientsWithFilters(activeFilters, 1), 50);
-    } else {
-      console.log("📏 Reloading with new page size, no filters");
-      setTimeout(() => loadPatients(1), 50);
-    }
+    console.log("📏 Reloading with new page size via patient-loading effect");
   };
 
   const handleFhirSearchResults = async (searchResults, searchParams) => {
@@ -1073,7 +1029,11 @@ const MainPage = () => {
                             onClick={() => {
                               setActiveFilters({});
                               setPatients(originalPatients);
-                              setPagination((prev) => ({ ...prev, page: 1 }));
+                              setPagination((prev) => ({
+                                ...prev,
+                                page: 1,
+                                loaded_all_filtered: false,
+                              }));
                             }}
                             style={{
                               marginLeft: "12px",
